@@ -24,6 +24,7 @@ struct PinRecord: Codable {
 struct PinArchive: Codable { var version = 1; var pins: [PinRecord] }
 
 struct PinStore {
+    static let capacity = 100
     let url: URL
     var backupURL: URL { url.deletingPathExtension().appendingPathExtension("previous.json") }
     private func readData(_ location: URL) throws -> Data {
@@ -40,7 +41,7 @@ struct PinStore {
     static func decode(_ data: Data) throws -> [PinRecord] {
         guard data.count <= 180_000_000 else { throw ImageError.tooLarge }
         let archive = try JSONDecoder().decode(PinArchive.self, from: data)
-        guard archive.version == 1, archive.pins.count <= 100, Set(archive.pins.map(\.id)).count == archive.pins.count else { throw ImageError.incompatible }
+        guard archive.version == 1, archive.pins.count <= capacity, Set(archive.pins.map(\.id)).count == archive.pins.count else { throw ImageError.incompatible }
         for pin in archive.pins {
             guard [pin.frame.minX, pin.frame.minY, pin.frame.width, pin.frame.height, pin.opacity].allSatisfy(\.isFinite),
                   pin.frame.width > 0, pin.frame.height > 0, pin.frame.width < 60_000, pin.frame.height < 60_000,
@@ -58,11 +59,30 @@ struct PinStore {
         }
         return archive.pins
     }
-    func write(_ pins: [PinRecord]) throws {
+    func write(_ pins: [PinRecord], replacingHistory: Bool = false) throws {
         let data = try JSONEncoder().encode(PinArchive(pins: pins))
         guard data.count <= 180_000_000 else { throw ImageError.tooLarge }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let previous = try? readData(url), (try? Self.decode(previous)) != nil { try previous.write(to: backupURL, options: .atomic) }
+        if replacingHistory {
+            // Keep the old fallback available if this store was restored from a damaged primary.
+            let oldBackup = FileManager.default.fileExists(atPath: backupURL.path)
+                ? try Data(contentsOf: backupURL, options: .mappedIfSafe) : nil
+            try data.write(to: backupURL, options: .atomic)
+            do {
+                try data.write(to: url, options: .atomic)
+            } catch {
+                if let oldBackup {
+                    try oldBackup.write(to: backupURL, options: .atomic)
+                } else {
+                    try FileManager.default.removeItem(at: backupURL)
+                }
+                throw error
+            }
+            return
+        }
+        if let previous = try? readData(url), (try? Self.decode(previous)) != nil {
+            try previous.write(to: backupURL, options: .atomic)
+        }
         try data.write(to: url, options: .atomic)
     }
 }

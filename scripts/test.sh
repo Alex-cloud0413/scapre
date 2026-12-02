@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash Tests/PinRollover/run.sh
 output_dir=$(mktemp -d /private/tmp/scapare-tests.XXXXXX)
 trap 'rm -rf "$output_dir"' EXIT
 sources=()

@@ -40,12 +40,14 @@ enum ImageInputs {
     static func openFiles(asPins: Bool) {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.image]; panel.allowsMultipleSelection = asPins
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            do {
-                let data = try Data(contentsOf: url, options: .mappedIfSafe); let image = try decode(data)
-                if asPins { PinManager.shared.add(image, originalData: data) } else { ImageWorkspace.open(image, title: url.lastPathComponent + " · Scapare") }
-            } catch { AppDialogs.error(error.localizedDescription) }
-        }
+        do {
+            if asPins {
+                try PinManager.shared.addFiles(panel.urls)
+            } else if let url = panel.url {
+                let image = try decode(Data(contentsOf: url, options: .mappedIfSafe))
+                ImageWorkspace.open(image, title: url.lastPathComponent + " · Scapare")
+            }
+        } catch { AppDialogs.error(error.localizedDescription) }
     }
     static func whiteboard(transparent: Bool) {
         let size = CGSize(width: 1200, height: 800)

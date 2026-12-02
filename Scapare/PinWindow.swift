@@ -275,11 +275,11 @@ final class PinView: NSView, NSDraggingSource {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard controller?.practiceAction == nil else { return false }
         let pb = sender.draggingPasteboard
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
-            do { for url in urls { let data = try Data(contentsOf: url); PinManager.shared.add(try ImageInputs.decode(data), originalData: data) }; return true }
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            do { try PinManager.shared.addFiles(urls); return true }
             catch { AppDialogs.error(error.localizedDescription); return false }
         }
-        if let image = NSImage(pasteboard: pb) { PinManager.shared.add(image); return true }
+        if let image = NSImage(pasteboard: pb) { return PinManager.shared.add(image) }
         if let text = pb.string(forType: .URL), let url = URL(string: text) { WebImageImporter.offer(url); return true }
         return false
     }

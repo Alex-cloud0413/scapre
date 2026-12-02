@@ -4,26 +4,87 @@ final class PinManager {
     static let shared = PinManager()
     private(set) var controllers: [PinWindowController] = []
     var captureWindowIDs: Set<CGWindowID> { Set(controllers.compactMap(\.captureWindowID)) }
-    private var preserveFailedArchive = false
+    private enum ArchiveState { case untouched, inUse, unreadable }
+    private var archiveState = ArchiveState.untouched
     private var saveTask: Task<Void, Never>?
     private(set) var lastSaveError: String?
     var onChange: (() -> Void)?
-    private var store: PinStore {
+    private let store: PinStore
+
+    init(store: PinStore? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return PinStore(url: base.appendingPathComponent("Scapare/Pins.json"))
+        self.store = store ?? PinStore(url: base.appendingPathComponent("Scapare/Pins.json"))
     }
+
     @discardableResult
-    func add(_ image: NSImage, frame: CGRect? = nil, originalData: Data? = nil, sourceText: String? = nil, sourceHTML: String? = nil) -> Bool {
-        guard controllers.count < 100 else { AppDialogs.error("最多保留 100 张贴图，请先导出或整理现有贴图。"); return false }
-        guard let data = originalData ?? image.pngData else { return false }
-        do { _ = try ImageInputs.decode(data) } catch { AppDialogs.error(error.localizedDescription); return false }
+    func add(_ image: NSImage, frame: CGRect? = nil, originalData: Data? = nil, sourceText: String? = nil, sourceHTML: String? = nil,
+             onError: (Error) -> Void = { AppDialogs.error($0.localizedDescription) }) -> Bool {
+        do {
+            try addImage(image, frame: frame, originalData: originalData, sourceText: sourceText, sourceHTML: sourceHTML)
+            return true
+        } catch {
+            onError(error)
+            return false
+        }
+    }
+
+    func addImage(_ image: NSImage, frame: CGRect? = nil, originalData: Data? = nil,
+                  sourceText: String? = nil, sourceHTML: String? = nil) throws {
+        guard let data = originalData ?? image.pngData else { throw ImageError.decode }
+        _ = try ImageInputs.decode(data)
+        var record = try makeRecord(image, data: data, frame: frame)
+        record.sourceText = sourceText
+        record.sourceHTML = sourceHTML
+        try accept([record])
+    }
+
+    func addFiles(_ urls: [URL]) throws {
+        guard urls.count <= PinStore.capacity else { throw ImageError.tooLarge }
+        let records = try urls.map { url in
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            return try makeRecord(ImageInputs.decode(data), data: data)
+        }
+        try accept(records)
+    }
+
+    private func makeRecord(_ image: NSImage, data: Data, frame: CGRect? = nil) throws -> PinRecord {
         let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
         let ratio = image.size.width / max(1, image.size.height)
         let w = min(600, screen.width * 0.7, image.size.width), h = min(screen.height * 0.7, w / ratio)
         let rect = frame ?? CGRect(x: screen.midX - h * ratio / 2, y: screen.midY - h / 2, width: h * ratio, height: h)
-        var record = PinRecord(imageData: data, frame: rect); record.opacity = AppearanceSettings.options.pinOpacity; record.sourceText = sourceText; record.sourceHTML = sourceHTML
-        install(record); changed(); return true
+        guard [rect.minX, rect.minY, rect.width, rect.height].allSatisfy(\.isFinite),
+              rect.width > 0, rect.width < 60_000, rect.height > 0, rect.height < 60_000 else { throw ImageError.incompatible }
+        var record = PinRecord(imageData: data, frame: rect)
+        record.opacity = AppearanceSettings.options.pinOpacity
+        return record
     }
+
+    private func accept(_ records: [PinRecord]) throws {
+        guard !records.isEmpty else { return }
+        guard records.count <= PinStore.capacity else { throw ImageError.tooLarge }
+        if controllers.count + records.count > PinStore.capacity {
+            // Commit the new generation before releasing any visible or hidden pins.
+            if archiveState != .unreadable && SettingsManager.restorePins {
+                try store.write(records, replacingHistory: true)
+                archiveState = .inUse
+                lastSaveError = nil
+            } else if archiveState == .inUse {
+                // Persistence was disabled after this session loaded or saved the old pins.
+                try store.write([], replacingHistory: true)
+                archiveState = .untouched
+                lastSaveError = nil
+            }
+            saveTask?.cancel()
+            controllers.forEach { $0.dispose() }
+            controllers.removeAll()
+            records.forEach(install)
+            onChange?()
+        } else {
+            records.forEach(install)
+            changed()
+        }
+    }
+
     private func install(_ record: PinRecord) {
         let controller = PinWindowController(record: record)
         controller.onChange = { [weak self] in self?.changed() }
@@ -33,10 +94,7 @@ final class PinManager {
         do {
             let pb = NSPasteboard.general
             if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
-                guard controllers.count + urls.count <= 100 else { throw ImageError.tooLarge }
-                let data = try urls.map { try Data(contentsOf: $0, options: .mappedIfSafe) }
-                let images = try data.map { try ImageInputs.decode($0) }
-                for (image, bytes) in zip(images, data) { add(image, originalData: bytes) }
+                try addFiles(urls)
             } else {
                 let image = try ImageInputs.clipboard()
                 let isImage = pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil
@@ -45,9 +103,16 @@ final class PinManager {
         } catch { AppDialogs.error(error.localizedDescription) }
     }
     func restore() {
-        guard SettingsManager.restorePins, FileManager.default.fileExists(atPath: store.url.path) else { return }
-        do { for pin in try store.read() { install(pin) } }
-        catch { preserveFailedArchive = true; lastSaveError = "贴图恢复失败，原始备份仍保留；可手动导出当前贴图：" + error.localizedDescription }
+        guard SettingsManager.restorePins,
+              FileManager.default.fileExists(atPath: store.url.path) || FileManager.default.fileExists(atPath: store.backupURL.path) else { return }
+        do {
+            for pin in try store.read() { install(pin) }
+            archiveState = .inUse
+            lastSaveError = nil
+        } catch {
+            archiveState = .unreadable
+            lastSaveError = "贴图恢复失败，原始备份仍保留；可手动导出当前贴图：" + error.localizedDescription
+        }
     }
     func changed() {
         onChange?(); saveTask?.cancel()
@@ -57,8 +122,12 @@ final class PinManager {
         }
     }
     func saveNow() {
-        guard SettingsManager.restorePins, !preserveFailedArchive else { return }
-        do { try store.write(controllers.map(\.record)); lastSaveError = nil }
+        guard SettingsManager.restorePins, archiveState != .unreadable else { return }
+        do {
+            try store.write(controllers.map(\.record))
+            archiveState = .inUse
+            lastSaveError = nil
+        }
         catch { lastSaveError = error.localizedDescription }
         onChange?()
     }
@@ -81,9 +150,12 @@ final class PinManager {
         try JSONEncoder().encode(PinArchive(pins: controllers.map(\.record).filter { group == nil || $0.group == group }))
     }
     func importData(_ data: Data) throws {
-        let records = try PinStore.decode(data)
-        guard controllers.count + records.count <= 100 else { throw ImageError.tooLarge }
-        for var record in records { record.id = UUID(); install(record) }; changed()
+        let records = try PinStore.decode(data).map { source in
+            var record = source
+            record.id = UUID()
+            return record
+        }
+        try accept(records)
     }
     func importPins() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = false

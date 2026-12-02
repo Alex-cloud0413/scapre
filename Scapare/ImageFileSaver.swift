@@ -53,7 +53,8 @@ enum ImageFileSaver {
             UserDefaults.standard.set(data, forKey: "quick_save_folder"); return true
         } catch { AppDialogs.error(error.localizedDescription); return false }
     }
-    static func quickSave(_ image: NSImage, allowChoose: Bool = true) -> Bool {
+    static func quickSave(_ image: NSImage, allowChoose: Bool = true,
+                          onError: (String) -> Void = { AppDialogs.error($0) }) -> Bool {
         if UserDefaults.standard.data(forKey: "quick_save_folder") == nil {
             guard allowChoose && chooseQuickSaveFolder() else { return false }
         }
@@ -65,7 +66,7 @@ enum ImageFileSaver {
             let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             try encoded(image, extension: "png").write(to: url.appendingPathComponent(filename()), options: .atomic)
             return true
-        } catch { AppDialogs.error(error.localizedDescription); return false }
+        } catch { onError(error.localizedDescription); return false }
     }
     static func copyAsFile(_ image: NSImage) {
         do {

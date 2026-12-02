@@ -44,7 +44,10 @@ final class PinLibrary: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTab
         if let activeGroup, groups.contains(activeGroup) { groupFilter.selectItem(withTitle: activeGroup) } else { activeGroup = nil }
         table.reloadData()
         table.selectRowIndexes(IndexSet(rows.indices.filter { ids.contains(rows[$0].record.id) }), byExtendingSelection: false)
-        status.stringValue = PinManager.shared.lastSaveError.map { "自动备份失败：" + $0 } ?? "\(rows.count) 张贴图 · 按住 ⌘ / Shift 多选 · 双击编辑 · 隐藏的贴图可重新显示"
+        let usage = "\(PinManager.shared.controllers.count)/\(PinStore.capacity) 张"
+        status.stringValue = PinManager.shared.lastSaveError.map { "自动备份失败：" + $0 }
+            ?? "贴图库 \(usage) · 新贴图超出容量时自动清空全部旧图 · ⌘ / Shift 多选 · 双击编辑"
+        status.toolTip = "隐藏的贴图仍占名额，可重新显示。需要长期保留的贴图可以先导出。"
     }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
