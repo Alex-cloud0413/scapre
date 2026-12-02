@@ -47,9 +47,8 @@ final class AutomationController {
             let image = NSImage(cgImage: shot.image, size: CGSize(width: shot.image.width, height: shot.image.height))
             return AutomationResponse(success: true, image: try AutomationImages.process(ImageFileSaver.encoded(image, extension: "png"), request: request))
         case "pin", "paste":
-            guard PinManager.shared.controllers.count < 100 else { throw ImageError.tooLarge }
             let image = try request.command == "paste" ? ImageInputs.clipboard() : ImageInputs.decode(request.image ?? Data())
-            guard PinManager.shared.add(image, originalData: request.image) else { throw AutomationError.invalid("贴图未创建。") }
+            try PinManager.shared.addImage(image, originalData: request.image)
             if let group = request.group { PinManager.shared.controllers.last?.setGroup(String(group.prefix(100))) }
             return AutomationResponse(success: true, message: "已贴出")
         case "show", "hide":

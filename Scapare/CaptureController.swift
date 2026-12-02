@@ -120,8 +120,17 @@ final class CaptureController {
         }
     }
     func pin(_ image: NSImage, at globalRect: CGRect) {
-        if SettingsManager.autoSave && !ImageFileSaver.quickSave(image, allowChoose: false) { return }
-        if PinManager.shared.add(image, frame: globalRect) { dismissOverlays() }
+        if SettingsManager.autoSave {
+            var reason = "请在更多设置中选择保存文件夹。"
+            guard ImageFileSaver.quickSave(image, allowChoose: false, onError: { reason = $0 }) else {
+                updateHistoryStatus(message: "自动保存失败。\(reason) 按 Esc 退出。")
+                return
+            }
+        }
+        let added = PinManager.shared.add(image, frame: globalRect, onError: { error in
+            self.updateHistoryStatus(message: "贴图未创建。\(error.localizedDescription) 按 Esc 退出。")
+        })
+        if added { dismissOverlays() }
     }
     func recognizeText(_ image: NSImage) {
         guard let data = image.pngData else {
